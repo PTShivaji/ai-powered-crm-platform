@@ -1,12 +1,15 @@
-import { CheckCircle2, Database, ShieldCheck, Sparkles, XCircle } from "lucide-react";
+import { CheckCircle2, Database, PlugZap, ShieldCheck, Sparkles, XCircle } from "lucide-react";
+import { useState } from "react";
+import { Button } from "../components/ui/Button";
 import { Badge } from "../components/ui/Badge";
 import { ErrorAlert, Spinner } from "../components/ui/Feedback";
 import { PageHeader, Table } from "../components/ui/Layout";
 import { useAsync } from "../hooks/useAsync";
 import { useAuth } from "../hooks/useAuth";
 import { aiService } from "../services/ai";
-import { api } from "../services/api";
+import { api, getErrorMessage } from "../services/api";
 import { userService } from "../services/crm";
+import type { AIVerifyResult } from "../types";
 import { formatDate, labelize } from "../utils/format";
 
 const PERMISSIONS = [
@@ -79,6 +82,7 @@ export default function SettingsPage() {
               </li>
             </ul>
           )}
+          {user && user.role !== "sales_rep" && <AIConnectionTest />}
         </section>
 
         <section className="card lg:col-span-2">
@@ -124,5 +128,45 @@ export default function SettingsPage() {
         </section>
       </div>
     </>
+  );
+}
+
+/** Manager/admin check that sends one real request to the AI provider (POST /api/ai/verify). */
+function AIConnectionTest() {
+  const [result, setResult] = useState<AIVerifyResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function test() {
+    setLoading(true);
+    setError(null);
+    setResult(null);
+    try {
+      setResult(await aiService.verify());
+    } catch (e) {
+      setError(getErrorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 flex flex-wrap items-start gap-3 border-t border-slate-200 pt-4 text-sm">
+      <Button variant="secondary" size="sm" loading={loading} icon={<PlugZap className="h-4 w-4" />} onClick={test}>
+        Test AI connection
+      </Button>
+      {error && <p className="text-red-700">{error}</p>}
+      {result &&
+        (result.connected ? (
+          <p className="flex items-center gap-1.5 text-emerald-700" role="status">
+            <CheckCircle2 className="h-4 w-4" /> Connected to Anthropic · {result.model_display_name ?? result.model} ({result.model}) ·{" "}
+            {result.latency_ms} ms
+          </p>
+        ) : (
+          <p className="flex items-center gap-1.5 text-red-700" role="status">
+            <XCircle className="h-4 w-4" /> Not connected · {result.error}
+          </p>
+        ))}
+    </div>
   );
 }

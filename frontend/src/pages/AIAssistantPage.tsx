@@ -22,6 +22,7 @@ interface ChatTurn {
   role: "user" | "assistant";
   text: string;
   mode?: AIMode;
+  fallbackReason?: string | null;
 }
 
 function ModeBanner() {
@@ -30,13 +31,14 @@ function ModeBanner() {
   return data.mode === "live" ? (
     <div className="mb-4 flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm text-blue-800">
       <Sparkles className="h-4 w-4" /> Live AI enabled · model <code className="font-mono text-xs">{data.model}</code>
+      {data.fallback_to_demo && <span className="text-blue-700/80">· labeled demo fallback if the provider is unavailable</span>}
     </div>
   ) : (
     <div className="mb-4 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
       <FlaskConical className="mt-0.5 h-4 w-4 shrink-0" />
       <span>
         <strong>Demo mode.</strong> No LLM API key is configured on the server, so responses are deterministic and rule-based, built from
-        real CRM data. Set <code className="font-mono text-xs">ANTHROPIC_API_KEY</code> on the backend to enable live AI.
+        real CRM data. Set <code className="font-mono text-xs">ANTHROPIC_API_KEY</code> in <code className="font-mono text-xs">backend/.env</code> to enable live AI.
       </span>
     </div>
   );
@@ -58,7 +60,7 @@ function CustomerAssistant({ initialCustomer }: { initialCustomer: string }) {
     setTurns((t) => [...t, { role: "user", text: label }]);
     try {
       const res = await aiService.assistant({ question: q, customer_id: customerId ? Number(customerId) : null, task });
-      setTurns((t) => [...t, { role: "assistant", text: res.answer, mode: res.mode }]);
+      setTurns((t) => [...t, { role: "assistant", text: res.answer, mode: res.mode, fallbackReason: res.fallback_reason }]);
       if (task === "question") setQuestion("");
     } catch (e) {
       setTurns((t) => t.slice(0, -1));
@@ -75,7 +77,7 @@ function CustomerAssistant({ initialCustomer }: { initialCustomer: string }) {
     setTurns((t) => [...t, { role: "user", text: "Summarize this customer's profile" }]);
     try {
       const res = await aiService.customerSummary(Number(customerId));
-      setTurns((t) => [...t, { role: "assistant", text: res.summary, mode: res.mode }]);
+      setTurns((t) => [...t, { role: "assistant", text: res.summary, mode: res.mode, fallbackReason: res.fallback_reason }]);
     } catch (e) {
       setTurns((t) => t.slice(0, -1));
       setError(getErrorMessage(e));
@@ -135,7 +137,7 @@ function CustomerAssistant({ initialCustomer }: { initialCustomer: string }) {
               </div>
             ) : (
               <div key={i} className="max-w-[95%]">
-                <AIResult text={t.text} mode={t.mode ?? "demo"} />
+                <AIResult text={t.text} mode={t.mode ?? "demo"} fallbackReason={t.fallbackReason} />
               </div>
             ),
           )}
@@ -219,7 +221,7 @@ function EmailGenerator({ initialCustomer }: { initialCustomer: string }) {
         <h2 className="mb-3 text-sm font-semibold text-slate-900">Draft</h2>
         {error && <ErrorAlert message={error} />}
         {loading && <Spinner label="Drafting email..." />}
-        {!loading && result && <AIResult title={`Subject: ${result.subject}`} text={result.body} mode={result.mode} />}
+        {!loading && result && <AIResult title={`Subject: ${result.subject}`} text={result.body} mode={result.mode} fallbackReason={result.fallback_reason} />}
         {!loading && !result && !error && <EmptyState title="No draft yet" description="Choose a customer and generate a follow-up email." />}
       </div>
     </div>
@@ -314,7 +316,7 @@ function FaqAssistant() {
                 Question: <span className="font-medium text-slate-800">{asked}</span>
               </p>
               {result.found ? (
-                <AIResult text={result.answer} mode={result.mode} />
+                <AIResult text={result.answer} mode={result.mode} fallbackReason={result.fallback_reason} />
               ) : (
                 <div className="rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">{result.answer}</div>
               )}

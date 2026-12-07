@@ -146,7 +146,7 @@ export default function CustomerDetailPage() {
         </div>
         <div className="mt-3">
           {summaryError && <ErrorAlert message={summaryError} />}
-          {summary && <AIResult text={summary.summary} mode={summary.mode} />}
+          {summary && <AIResult text={summary.summary} mode={summary.mode} fallbackReason={summary.fallback_reason} />}
           {!summary && !summaryError && !summaryLoading && (
             <p className="text-sm text-slate-500">Generate a concise profile summary from this customer's deals and interaction history.</p>
           )}

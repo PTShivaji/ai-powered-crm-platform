@@ -29,7 +29,7 @@ flowchart LR
     SVC -- "minimised customer context<br/>(no email / phone)" --> LLM
 ```
 
-When `ANTHROPIC_API_KEY` is not set, the AI service never calls out: it returns deterministic responses built from real CRM data, labeled `mode: "demo"` in every response and in the UI.
+`ANTHROPIC_API_KEY` is read only from `backend/.env`. When it is not set, the AI service never calls out: it returns deterministic responses built from real CRM data, labeled `mode: "demo"` in every response and in the UI. If a key is set but the provider fails, the response is a demo answer with `fallback_reason` set. The UI shows it as "Demo fallback", never as a live answer.
 
 ## Backend layering
 
@@ -147,14 +147,22 @@ Every table except `faq_chunks` has `created_at` and `updated_at` timestamps (UT
 
 ### AI request
 1. The router loads the customer (404 if missing) and validates the request.
-2. `customer_context` builds a compact text context: name, company, industry, location, status, opportunities and up to 15 recent activities (descriptions truncated). **Email addresses and phone numbers are never included.**
-3. If an API key is configured, `ai_client` calls Claude (`claude-opus-5-5` by default, low effort, server-side refusal fallback enabled). Provider failures map to 502 or 503 with a generic message; nothing fakes a successful answer.
-4. Without a key, `demo_ai` returns a rule-based answer from the same context, labeled as demo.
+2. `customer_context` builds a compact text context: name, company, industry, location, status, today's date, opportunities and up to 15 recent activities (descriptions truncated).
+   - Email addresses, phone numbers and account-owner names are never included.
+   - Free text (activity notes, the rep's question, email purpose and context) goes through `pii.redact` first.
+3. If an API key is configured, `ai_client` calls Claude (`claude-opus-5-5` by default, low effort, server-side refusal fallback enabled).
+   - Timeouts: 45 s read, 5 s connect, 1 retry.
+   - Provider errors map to safe messages: timeout 504, outage/auth/rate limit 503, bad request 502.
+4. `ai_service._run` decides what is returned:
+   - live success → `mode: "live"`
+   - no key → demo answer, `fallback_reason: null`
+   - provider error → demo answer with `fallback_reason` (or the HTTP error if `AI_FALLBACK_TO_DEMO=false`)
+5. `POST /api/ai/verify` checks the configured model via the Models API, then sends one real request.
 
 ### FAQ assistant (lightweight RAG)
 1. An uploaded `.txt` or `.md` file (UTF-8, at most 1 MB, managers and admins only) is split into passages at question and paragraph boundaries.
 2. A query is ranked against all passages with **BM25** (pure Python, no embedding provider needed). Passages scoring below a relevance threshold are discarded.
-3. If nothing relevant is found, the API returns a fallback message (`found: false`).
+3. If nothing relevant is found, the API returns a fallback message (`found: false`) and the LLM is not called.
 4. In live mode, Claude answers **only** from the retrieved passages and cites them as `[1]`, `[2]`. If the passages don't contain the answer, it replies `NOT_FOUND`, which maps to the same fallback message.
 5. In demo mode, the top passage is returned verbatim. Sources (document, passage and score) are always returned.
 

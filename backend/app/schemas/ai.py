@@ -16,6 +16,7 @@ class CustomerSummaryResponse(BaseModel):
     customer_id: int
     summary: str
     mode: AIMode
+    fallback_reason: str | None = None  # set when live AI failed and a demo answer was served
 
 
 class FollowUpEmailRequest(BaseModel):
@@ -30,6 +31,7 @@ class FollowUpEmailResponse(BaseModel):
     subject: str
     body: str
     mode: AIMode
+    fallback_reason: str | None = None  # set when live AI failed and a demo answer was served
 
 
 AssistantTask = Literal["question", "next_actions", "interaction_summary"]
@@ -46,6 +48,7 @@ class AssistantResponse(BaseModel):
     task: AssistantTask
     customer_id: int | None
     mode: AIMode
+    fallback_reason: str | None = None  # set when live AI failed and a demo answer was served
 
 
 class FaqQueryRequest(BaseModel):
@@ -65,12 +68,23 @@ class FaqQueryResponse(BaseModel):
     found: bool
     sources: list[FaqSource]
     mode: AIMode
+    fallback_reason: str | None = None  # set when live AI failed and a demo answer was served
 
 
 class AIStatus(BaseModel):
     mode: AIMode
     model: str | None
     retrieval: str
+    fallback_to_demo: bool
+
+
+class AIVerifyResponse(BaseModel):
+    connected: bool
+    model: str
+    model_available: bool
+    model_display_name: str | None
+    latency_ms: int | None
+    error: str | None
 
 
 class FaqDocumentCreate(BaseModel):

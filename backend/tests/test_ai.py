@@ -89,7 +89,7 @@ def test_live_mode_excludes_contact_details_from_prompt(client, rep_headers, mak
     c = make_customer(name="Ada Lovelace", email="ada.secret@example.com", phone="+1 555 9999")
     r = client.post("/api/ai/customer-summary", json={"customer_id": c["id"]}, headers=rep_headers)
     assert r.status_code == 200
-    assert r.json() == {"customer_id": c["id"], "summary": "A concise live summary.", "mode": "live"}
+    assert r.json() == {"customer_id": c["id"], "summary": "A concise live summary.", "mode": "live", "fallback_reason": None}
     prompt = fake.prompts[0]
     assert "Ada Lovelace" in prompt
     assert "ada.secret@example.com" not in prompt
@@ -106,12 +106,26 @@ def test_live_follow_up_email_parses_subject(client, rep_headers, make_customer,
     assert r.json()["mode"] == "live"
 
 
-def test_live_provider_failure_returns_error_not_fake_success(client, rep_headers, make_customer, fake_llm):
-    fake_llm(error=AIServiceError("AI provider returned an error. Please retry.", 502))
+def test_live_provider_failure_serves_labeled_demo_fallback(client, rep_headers, make_customer, fake_llm):
+    fake_llm(error=AIServiceError("The AI provider is temporarily unavailable.", 503))
     c = make_customer()
     r = client.post("/api/ai/customer-summary", json={"customer_id": c["id"]}, headers=rep_headers)
-    assert r.status_code == 502
-    assert r.json()["detail"] == "AI provider returned an error. Please retry."
+    assert r.status_code == 200
+    body = r.json()
+    assert body["mode"] == "demo"  # never presented as a live answer
+    assert body["fallback_reason"] == "Live AI unavailable: The AI provider is temporarily unavailable."
+    assert "Demo mode" in body["summary"]
+
+
+def test_live_provider_failure_returns_error_when_fallback_disabled(client, rep_headers, make_customer, fake_llm, monkeypatch):
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "ai_fallback_to_demo", False)
+    fake_llm(error=AIServiceError("The AI provider is temporarily unavailable.", 503))
+    c = make_customer()
+    r = client.post("/api/ai/customer-summary", json={"customer_id": c["id"]}, headers=rep_headers)
+    assert r.status_code == 503
+    assert r.json()["detail"] == "The AI provider is temporarily unavailable."
 
 
 def test_faq_upload_and_query_demo(client, admin_headers, rep_headers):

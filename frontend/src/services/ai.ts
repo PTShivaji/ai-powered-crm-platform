@@ -1,6 +1,7 @@
 import { api } from "./api";
 import type {
   AIStatus,
+  AIVerifyResult,
   AssistantResult,
   AssistantTask,
   CustomerSummaryResult,
@@ -11,6 +12,7 @@ import type {
 
 export const aiService = {
   status: () => api.get<AIStatus>("/ai/status").then((r) => r.data),
+  verify: () => api.post<AIVerifyResult>("/ai/verify").then((r) => r.data),
   customerSummary: (customer_id: number) =>
     api.post<CustomerSummaryResult>("/ai/customer-summary", { customer_id }).then((r) => r.data),
   followUpEmail: (data: { customer_id: number; purpose: string; tone: string; additional_context?: string }) =>

@@ -1,11 +1,15 @@
+from dataclasses import asdict
+
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import CurrentUser, DbSession, ManagerOrAdmin
+from app.core.config import get_settings
 from app.models import Customer, FaqDocument
 from app.schemas.ai import (
     AIStatus,
+    AIVerifyResponse,
     AssistantRequest,
     AssistantResponse,
     CustomerSummaryRequest,
@@ -30,7 +34,19 @@ ALLOWED_EXTENSIONS = (".txt", ".md", ".markdown")
 @router.get("/status", response_model=AIStatus)
 def ai_status(_: CurrentUser) -> AIStatus:
     llm = ai_service.get_llm()
-    return AIStatus(mode="live" if llm.live else "demo", model=llm.model, retrieval="bm25-keyword")
+    return AIStatus(
+        mode="live" if llm.live else "demo",
+        model=llm.model,
+        retrieval="bm25-keyword",
+        fallback_to_demo=get_settings().ai_fallback_to_demo,
+    )
+
+
+@router.post("/verify", response_model=AIVerifyResponse)
+def ai_verify(_: ManagerOrAdmin) -> AIVerifyResponse:
+    """Live connectivity check: confirms the configured model exists for this key and a real request succeeds."""
+    result = ai_service.get_llm().verify()
+    return AIVerifyResponse(**asdict(result))
 
 
 @router.post("/customer-summary", response_model=CustomerSummaryResponse)

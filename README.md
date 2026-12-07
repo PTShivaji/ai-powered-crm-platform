@@ -27,8 +27,62 @@ Demo logins (password `Password123!`): `admin@nimbuscrm.dev` · `manager@nimbusc
 | **Security** | JWT authentication, role-based access control (admin / manager / sales rep), validated inputs, server-side-only API key, contact details withheld from the LLM |
 
 ### AI modes
-- **Live:** set `ANTHROPIC_API_KEY` and the backend calls Claude (`claude-opus-5-5`, low effort, server-side refusal fallback enabled).
-- **Demo:** with no key, every AI endpoint returns a **deterministic, rule-based response built from real CRM data**. Responses carry `mode: "demo"` and the UI shows a "Demo mode" label. Errors from a configured provider are shown as errors, never as fake answers.
+Every AI response carries `mode` and `fallback_reason`, and the UI labels each answer:
+
+| Response | Meaning | UI label |
+|---|---|---|
+| `mode: "live"` | Claude generated the answer | **AI generated · live** |
+| `mode: "demo"`, `fallback_reason: null` | No API key configured; deterministic, rule-based answer built from real CRM data | **Demo mode · deterministic response** |
+| `mode: "demo"`, `fallback_reason: "Live AI unavailable: …"` | A key is configured but the provider failed (timeout, outage, auth, rate limit); a deterministic answer is served instead | **Demo fallback · *reason*** |
+
+Set `AI_FALLBACK_TO_DEMO=false` to return HTTP errors (502/503/504) instead of fallback answers.
+
+## Live AI setup (Anthropic)
+
+The API key lives **only** in `backend/.env`. That file is git-ignored, excluded from the Docker build context and never sent to the browser.
+
+1. Create a key in the Anthropic Console: https://console.anthropic.com/settings/keys
+2. Copy the template and paste the key after `ANTHROPIC_API_KEY=` in an editor. Don't paste it into chat, tickets or commits.
+   ```bash
+   cp backend/.env.example backend/.env
+   ```
+3. Restart the backend: `docker compose up -d --build backend`. Compose loads `backend/.env` through `env_file`. For local runs, uvicorn started from `backend/` reads it directly.
+4. Verify that the configured model exists for your key and that a real request succeeds:
+   - UI: **Settings → System status → Test AI connection** (manager or admin)
+   - API: `POST /api/ai/verify` (manager or admin)
+   - CLI: `cd backend && python -m scripts.verify_live_ai` (never prints the key)
+
+**Live features:** customer profile summary, customer Q&A and insights, follow-up email, next-action recommendations, interaction-history summary, and FAQ answers.
+
+**FAQ grounding.** FAQ answers stay grounded in the uploaded documents:
+- BM25 retrieval picks the passages.
+- Claude is called only when relevant passages exist, and is told to answer only from them with `[n]` citations.
+- A `NOT_FOUND` reply maps to the "couldn't find an answer" fallback.
+- Source citations are always returned from retrieval, not from the model.
+
+**What is sent to Anthropic:**
+- Name, company, industry, status and dates
+- Deal titles, stages and amounts
+- Activity titles and descriptions
+- CRM aggregates
+
+**What is never sent:**
+- Customer email or phone
+- Account-owner names
+- User emails or passwords
+- The API key
+
+Free text (activity notes, questions, email purpose and context) passes through `app/services/pii.py`, which redacts the following before sending:
+- emails
+- phone numbers
+- card-like numbers
+- `password:`/`token:`-style values
+- `sk-ant-` keys
+
+**Timeouts and errors.**
+- Read timeout: `AI_TIMEOUT_SECONDS`, default 45 s. Connect timeout: `AI_CONNECT_TIMEOUT_SECONDS`, default 5 s.
+- One SDK retry for transient errors (`AI_MAX_RETRIES`).
+- Provider errors map to safe messages; raw provider errors and keys are never returned to the client.
 
 ## Screens
 
@@ -48,7 +102,8 @@ Demo logins (password `Password123!`): `admin@nimbuscrm.dev` · `manager@nimbusc
 Prerequisites: Docker Desktop (or Docker Engine with Compose v2+).
 
 ```bash
-cp .env.example .env          # optional: edit secrets, add ANTHROPIC_API_KEY
+cp .env.example .env                  # optional: ports and secrets
+cp backend/.env.example backend/.env  # optional: add ANTHROPIC_API_KEY for live AI
 docker compose up --build
 ```
 
@@ -83,7 +138,7 @@ pip install -r requirements-dev.txt
 # Point at a local PostgreSQL...
 export DATABASE_URL="postgresql+psycopg://crm:crm_password@localhost:5432/crm"
 # ...or use SQLite for a quick spin:  export DATABASE_URL="sqlite:///./crm.db"
-export ANTHROPIC_API_KEY=...           # optional
+# Live AI (optional): put ANTHROPIC_API_KEY in backend/.env (see Live AI setup)
 
 uvicorn app.main:app --reload --port 8000
 ```
@@ -103,7 +158,7 @@ cd backend
 pytest -q
 ```
 
-There are 39 tests. They run against an isolated in-memory SQLite database with foreign keys enforced, and cover:
+There are 70 tests. They run against an isolated in-memory SQLite database with foreign keys enforced, and cover:
 
 | Area | Tests |
 |---|---|
@@ -113,7 +168,10 @@ There are 39 tests. They run against an isolated in-memory SQLite database with 
 | Opportunities | Stage updates, `closed_at` lifecycle, validation, pipeline summary maths, cascade delete |
 | Activities | CRUD, `completed_at` lifecycle, overdue filter, validation |
 | Dashboard | Every KPI checked against a known dataset, monthly sales bucketing, parameter validation |
-| AI | Demo mode for every endpoint; live mode with a fake client (response parsing, **contact details excluded from the prompt**); provider failure returns 502, not a fake answer; FAQ upload, retrieval, fallback, upload limits and RBAC |
+| AI | Demo mode for every endpoint; FAQ upload, retrieval, fallback, upload limits and RBAC |
+| Live AI | The real `LLMClient` with the SDK network call stubbed: successful live responses for every feature, request parameters (model, effort, timeouts, retries), mapping of timeout/connection/401/403/404/429/400/500/refusal/empty responses, labeled demo fallback or HTTP error on provider failure, missing or placeholder key → demo, **PII never reaches the prompt** (contact details, owner, passwords and emails/phones typed into notes or questions), `/api/ai/verify` RBAC and model checks |
+
+The tests never call the real API. Real connectivity is checked with `/api/ai/verify` or `python -m scripts.verify_live_ai`.
 
 CI (`.github/workflows/ci.yml`) runs the backend tests and the frontend type-check and build on every push and pull request.
 
@@ -157,9 +215,13 @@ CI (`.github/workflows/ci.yml`) runs the backend tests and the frontend type-che
 | `DATABASE_URL` | set by Compose | SQLAlchemy URL (`postgresql+psycopg://…`) |
 | `JWT_SECRET` | dev placeholder | **Change in production** (32+ random characters) |
 | `CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Comma-separated allow-list |
-| `ANTHROPIC_API_KEY` | empty | Enables live AI; empty means demo mode |
-| `AI_MODEL` | `claude-opus-5-5` | Claude model ID |
-| `AI_EFFORT` | `low` | `low`, `medium` or `high`; higher is more thorough but slower |
+| `ANTHROPIC_API_KEY` | empty | **`backend/.env` only.** Enables live AI; empty means demo mode |
+| `AI_MODEL` | `claude-opus-5-5` | Claude model ID, checked by `/api/ai/verify` |
+| `AI_EFFORT` | `low` | `low`, `medium`, `high`, `xhigh` or `max`; higher is more thorough but slower |
+| `AI_TIMEOUT_SECONDS` / `AI_CONNECT_TIMEOUT_SECONDS` | `45` / `5` | Provider request timeouts |
+| `AI_MAX_RETRIES` | `1` | SDK retries for transient errors |
+| `AI_MAX_OUTPUT_TOKENS` | `4000` | Output cap per request (includes thinking) |
+| `AI_FALLBACK_TO_DEMO` | `true` | Serve labeled demo answers on provider failure (`false` → HTTP error) |
 | `SEED_DEMO_DATA` | `true` | Seed demo data when the users table is empty |
 | `BACKEND_PORT` / `FRONTEND_PORT` | `8000` / `3000` | Host ports |
 
@@ -175,7 +237,7 @@ For a real deployment:
 1. Set a strong `JWT_SECRET` and database password, and restrict `CORS_ORIGINS` to your domain.
 2. Terminate TLS in front of the frontend container (load balancer, Caddy or Traefik).
 3. Use a managed PostgreSQL (e.g. AWS RDS or Azure Database for PostgreSQL) via `DATABASE_URL`.
-4. Keep the API key in a secrets manager and inject it as `ANTHROPIC_API_KEY`.
+4. Keep the API key in a secrets manager and inject it as the backend's `ANTHROPIC_API_KEY`. Never inject it into the frontend.
 5. Set `SEED_DEMO_DATA=false`.
 
 ## Known limitations / roadmap

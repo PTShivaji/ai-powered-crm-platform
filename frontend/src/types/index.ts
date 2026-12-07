@@ -229,12 +229,24 @@ export interface AIStatus {
   mode: AIMode;
   model: string | null;
   retrieval: string;
+  fallback_to_demo: boolean;
+}
+
+export interface AIVerifyResult {
+  connected: boolean;
+  model: string;
+  model_available: boolean;
+  model_display_name: string | null;
+  latency_ms: number | null;
+  error: string | null;
 }
 
 export interface CustomerSummaryResult {
   customer_id: number;
   summary: string;
   mode: AIMode;
+  /** Set when live AI failed and a deterministic demo answer was served instead. */
+  fallback_reason?: string | null;
 }
 
 export interface FollowUpEmailResult {
@@ -242,6 +254,8 @@ export interface FollowUpEmailResult {
   subject: string;
   body: string;
   mode: AIMode;
+  /** Set when live AI failed and a deterministic demo answer was served instead. */
+  fallback_reason?: string | null;
 }
 
 export type AssistantTask = "question" | "next_actions" | "interaction_summary";
@@ -251,6 +265,8 @@ export interface AssistantResult {
   task: AssistantTask;
   customer_id: number | null;
   mode: AIMode;
+  /** Set when live AI failed and a deterministic demo answer was served instead. */
+  fallback_reason?: string | null;
 }
 
 export interface FaqSource {
@@ -266,6 +282,8 @@ export interface FaqQueryResult {
   found: boolean;
   sources: FaqSource[];
   mode: AIMode;
+  /** Set when live AI failed and a deterministic demo answer was served instead. */
+  fallback_reason?: string | null;
 }
 
 export interface FaqDocument {

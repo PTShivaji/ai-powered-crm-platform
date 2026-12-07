@@ -1,7 +1,11 @@
 """Builds the customer context that is shared with the AI provider.
 
-Data minimisation: email addresses, phone numbers and internal user emails are
-deliberately excluded. Only business-relevant fields are sent.
+Data minimisation (what the external LLM receives):
+- Sent: customer name (needed to address emails), company, industry, city-level location,
+  status, opportunity titles/stages/values/dates, activity titles/descriptions (redacted).
+- Never sent: customer email, phone number, internal user names/emails, passwords, IDs of
+  other records. Free text is passed through `pii.redact` to strip contact details or
+  secrets a rep may have typed.
 """
 
 from dataclasses import dataclass, field
@@ -14,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.enums import OPEN_STAGES
 from app.models import Activity, Customer, Opportunity
 from app.services.common import as_utc, utcnow
+from app.services.pii import redact
 
 MAX_ACTIVITIES = 15
 MAX_DESCRIPTION_CHARS = 300
@@ -28,7 +33,7 @@ class CustomerContext:
     location: str | None
     status: str
     customer_since: str
-    account_owner: str | None
+    today: str = ""
     opportunities: list[dict] = field(default_factory=list)
     activities: list[dict] = field(default_factory=list)
 
@@ -64,7 +69,7 @@ class CustomerContext:
             f"Location: {self.location or 'n/a'}",
             f"Status: {self.status}",
             f"Customer since: {self.customer_since}",
-            f"Account owner: {self.account_owner or 'unassigned'}",
+            f"Today's date: {self.today}",
             "",
             "Opportunities:",
         ]
@@ -108,10 +113,10 @@ def build_customer_context(db: Session, customer: Customer) -> CustomerContext:
         location=customer.location,
         status=customer.status,
         customer_since=_fmt_date(customer.created_at) or "unknown",
-        account_owner=customer.owner.full_name if customer.owner else None,
+        today=now.strftime("%Y-%m-%d"),
         opportunities=[
             {
-                "title": o.title,
+                "title": redact(o.title),
                 "stage": o.stage,
                 "value": str(o.value),
                 "expected_close_date": o.expected_close_date.isoformat() if o.expected_close_date else None,
@@ -120,7 +125,7 @@ def build_customer_context(db: Session, customer: Customer) -> CustomerContext:
         ],
         activities=[
             {
-                "title": a.title,
+                "title": redact(a.title),
                 "type": a.type,
                 "status": a.status,
                 "priority": a.priority,
@@ -128,7 +133,7 @@ def build_customer_context(db: Session, customer: Customer) -> CustomerContext:
                 "overdue": bool(
                     a.due_date and a.status in ("pending", "in_progress") and as_utc(a.due_date) < now
                 ),
-                "description": (a.description or "")[:MAX_DESCRIPTION_CHARS] or None,
+                "description": redact((a.description or "")[:MAX_DESCRIPTION_CHARS]) or None,
             }
             for a in activities
         ],
