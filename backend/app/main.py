@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from app import models  # noqa: F401  (register models with metadata)
@@ -21,8 +21,20 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    if settings.seed_demo_data:
+    logger.info(
+        "Database: %s (environment=%s)", engine.url.render_as_string(hide_password=True).split("@")[-1], settings.environment
+    )
+    if settings.create_tables_on_startup:
+        # create_all only creates missing tables/indexes; it never alters or drops existing ones.
+        Base.metadata.create_all(bind=engine)
+    else:
+        # Read-only check: fail fast instead of serving 500s against an incomplete schema.
+        missing = set(Base.metadata.tables) - set(inspect(engine).get_table_names())
+        if missing:
+            raise RuntimeError(f"Database is missing tables: {', '.join(sorted(missing))}")
+    if settings.seed_demo_data and settings.is_production:
+        logger.warning("SEED_DEMO_DATA is ignored in production; demo data is never seeded there")
+    elif settings.seed_demo_data:
         with SessionLocal() as db:
             seed_demo_data(db)
     logger.info("AI mode: %s", "live" if settings.ai_live else "demo")
@@ -39,6 +51,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
+    allow_origin_regex=settings.cors_origin_regex,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],

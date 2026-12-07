@@ -158,7 +158,7 @@ cd backend
 pytest -q
 ```
 
-There are 70 tests. They run against an isolated in-memory SQLite database with foreign keys enforced, and cover:
+There are 89 tests. They run against an isolated in-memory SQLite database with foreign keys enforced, and cover:
 
 | Area | Tests |
 |---|---|
@@ -170,6 +170,7 @@ There are 70 tests. They run against an isolated in-memory SQLite database with 
 | Dashboard | Every KPI checked against a known dataset, monthly sales bucketing, parameter validation |
 | AI | Demo mode for every endpoint; FAQ upload, retrieval, fallback, upload limits and RBAC |
 | Live AI | The real `LLMClient` with the SDK network call stubbed: successful live responses for every feature, request parameters (model, effort, timeouts, retries), mapping of timeout/connection/401/403/404/429/400/500/refusal/empty responses, labeled demo fallback or HTTP error on provider failure, missing or placeholder key → demo, **PII never reaches the prompt** (contact details, owner, passwords and emails/phones typed into notes or questions), `/api/ai/verify` RBAC and model checks |
+| Deployment config | `DATABASE_URL` driver rewrite and precedence, Supabase SSL and pool settings, production guards (placeholder JWT secret, SQLite), no `create_all` or seeding in production, fail-fast on missing tables, CORS origins |
 
 The tests never call the real API. Real connectivity is checked with `/api/ai/verify` or `python -m scripts.verify_live_ai`.
 
@@ -210,35 +211,75 @@ CI (`.github/workflows/ci.yml`) runs the backend tests and the frontend type-che
 
 ## Configuration
 
+Backend variables. In production, set them in the Render dashboard. Locally, use `backend/.env` or the root `.env` used by Compose.
+
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | set by Compose | SQLAlchemy URL (`postgresql+psycopg://…`) |
-| `JWT_SECRET` | dev placeholder | **Change in production** (32+ random characters) |
-| `CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Comma-separated allow-list |
-| `ANTHROPIC_API_KEY` | empty | **`backend/.env` only.** Enables live AI; empty means demo mode |
+| `DATABASE_URL` | unset | SQLAlchemy URL. `postgres://` and `postgresql://` are rewritten to `postgresql+psycopg://` (psycopg 3). Takes precedence over `LOCAL_DATABASE_URL` |
+| `LOCAL_DATABASE_URL` | set by Compose | Local Docker PostgreSQL; used only when `DATABASE_URL` is unset |
+| `DATABASE_SSLMODE` | unset | libpq `sslmode`. If unset, Supabase hosts get `require`, and an `sslmode` in the URL is respected |
+| `DATABASE_POOL_SIZE` / `DATABASE_MAX_OVERFLOW` | `5` / `10` | SQLAlchemy pool per process; keep the total under the Supabase pooler's pool size |
+| `ENVIRONMENT` | `development` | `production` enables the production guards described below |
+| `AUTO_CREATE_TABLES` | `true`; `false` in production | Create missing tables at startup. When off, the app only checks that all 7 tables exist and refuses to start otherwise |
+| `SEED_DEMO_DATA` | `true` | Seed demo data when the users table is empty. **Always ignored in production** |
+| `JWT_SECRET` | dev placeholder | 32+ random characters. Production refuses to start with a placeholder |
+| `CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Comma-separated exact origins (a trailing `/` is tolerated) |
+| `CORS_ORIGIN_REGEX` | unset | Optional extra origin regex, e.g. Vercel preview URLs |
+| `ANTHROPIC_API_KEY` | empty | Backend only. Enables live AI; empty means demo mode |
 | `AI_MODEL` | `claude-opus-5-5` | Claude model ID, checked by `/api/ai/verify` |
-| `AI_EFFORT` | `low` | `low`, `medium`, `high`, `xhigh` or `max`; higher is more thorough but slower |
+| `AI_EFFORT` | `low` | `low`, `medium`, `high`, `xhigh` or `max` |
 | `AI_TIMEOUT_SECONDS` / `AI_CONNECT_TIMEOUT_SECONDS` | `45` / `5` | Provider request timeouts |
-| `AI_MAX_RETRIES` | `1` | SDK retries for transient errors |
-| `AI_MAX_OUTPUT_TOKENS` | `4000` | Output cap per request (includes thinking) |
+| `AI_MAX_RETRIES` / `AI_MAX_OUTPUT_TOKENS` | `1` / `4000` | SDK retries; output cap per request |
 | `AI_FALLBACK_TO_DEMO` | `true` | Serve labeled demo answers on provider failure (`false` → HTTP error) |
-| `SEED_DEMO_DATA` | `true` | Seed demo data when the users table is empty |
-| `BACKEND_PORT` / `FRONTEND_PORT` | `8000` / `3000` | Host ports |
+| `PORT` | `8000` | Port the container listens on (Render sets this) |
+| `BACKEND_PORT` / `FRONTEND_PORT` | `8000` / `3000` | Compose host ports |
 
-## Deployment notes
+Frontend (build time): `VITE_API_BASE_URL` only, for example `https://nimbus-crm-api.onrender.com/api`. Every `VITE_*` variable is compiled into public JavaScript, so never put a database URL, API key or JWT secret in one.
 
-The Compose stack is production-shaped:
-- multi-stage frontend build served by nginx
-- non-root backend container
-- health checks gate startup order
-- the database stays on the private network
+## Deployment: Render (API) + Supabase (PostgreSQL) + Vercel (frontend)
 
-For a real deployment:
-1. Set a strong `JWT_SECRET` and database password, and restrict `CORS_ORIGINS` to your domain.
-2. Terminate TLS in front of the frontend container (load balancer, Caddy or Traefik).
-3. Use a managed PostgreSQL (e.g. AWS RDS or Azure Database for PostgreSQL) via `DATABASE_URL`.
-4. Keep the API key in a secrets manager and inject it as the backend's `ANTHROPIC_API_KEY`. Never inject it into the frontend.
-5. Set `SEED_DEMO_DATA=false`.
+### What production does differently
+- **Schema:** with `ENVIRONMENT=production`, the app does not run `create_all`. It runs a read-only check that the 7 tables exist (`users`, `customers`, `leads`, `opportunities`, `activities`, `faq_documents`, `faq_chunks`) and fails the deploy if any is missing. It never alters, drops or reseeds existing data. There are no migrations; schema changes must be applied to Supabase by hand.
+- **Seeding:** demo data is never seeded in production, even if `SEED_DEMO_DATA=true`.
+- **Secrets:** startup fails on a placeholder `JWT_SECRET` or a SQLite URL.
+
+### 1. Supabase
+1. Use the **Session Pooler** connection string (Connect → Session pooler, port 5432). It works over IPv4, which Render needs; the direct `db.<ref>.supabase.co` host is IPv6-only. The pooler username looks like `postgres.<project-ref>`.
+2. Don't use the Transaction Pooler (port 6543). psycopg 3 prepares repeated statements, which transaction pooling doesn't support.
+3. Enable Row Level Security on the 7 tables, or disable the Data API for `public`. Otherwise Supabase's public API with the anon key can read them. The backend connects as `postgres` and is not affected by RLS.
+
+### 2. Render web service (backend)
+1. **New → Web Service**, connect the repository.
+2. Settings:
+   - Root directory: `backend`
+   - Runtime: Docker (uses `backend/Dockerfile`)
+   - Health check path: `/api/health`
+   - Instances: 1
+3. Environment variables (Render dashboard → Environment; mark secrets as secret):
+
+   | Variable | Value |
+   |---|---|
+   | `ENVIRONMENT` | `production` |
+   | `DATABASE_URL` | `postgresql+psycopg://postgres.<ref>:<url-encoded-password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require` |
+   | `JWT_SECRET` | output of `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+   | `CORS_ORIGINS` | `https://<your-app>.vercel.app` (plus any custom domain) |
+   | `SEED_DEMO_DATA` | `false` |
+   | `AUTO_CREATE_TABLES` | `false` |
+   | `DATABASE_POOL_SIZE` / `DATABASE_MAX_OVERFLOW` | `5` / `5` (keep under the Supabase pool size) |
+   | `ANTHROPIC_API_KEY` | your key (optional; without it AI runs in demo mode) |
+   | `CORS_ORIGIN_REGEX` | optional, e.g. `^https://<your-app>-[a-z0-9-]+\.vercel\.app$` for preview deploys |
+
+   Do not set `PORT`; Render provides it and the container listens on it.
+4. After deploy, check `https://<service>.onrender.com/api/health`. It should return `{"status":"ok","database":"ok",...}`. The log line `Database: aws-0-…pooler.supabase.com:5432/postgres (environment=production)` confirms the target; the password is never logged.
+
+### 3. Vercel (frontend)
+1. Import the repo and set the root directory to `frontend` (framework preset: Vite).
+2. Environment variable: `VITE_API_BASE_URL=https://<service>.onrender.com/api`. It is baked in at build time, so redeploy after changing it.
+3. `frontend/vercel.json` rewrites client-side routes (e.g. `/customers/12`) to `index.html`.
+4. Add the Vercel URL to `CORS_ORIGINS` on Render.
+
+### Local development stays unchanged
+`docker compose up` keeps using the local PostgreSQL container through `LOCAL_DATABASE_URL`, unless `backend/.env` sets `DATABASE_URL`. **Don't put the production Supabase URL in `backend/.env`**: local runs would then read and write production data.
 
 ## Known limitations / roadmap
 

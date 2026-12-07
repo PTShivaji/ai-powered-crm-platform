@@ -22,14 +22,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # AI settings (ANTHROPIC_API_KEY, AI_MODEL, ...) come only from backend/.env, which is
-    # git-ignored and never baked into the image. Without it the AI features run in demo mode.
-    # Do not add AI variables under `environment:` - those would override backend/.env.
+    # Secrets (ANTHROPIC_API_KEY, optional DATABASE_URL) come only from backend/.env, which is
+    # git-ignored and never baked into the image. Do not add them under `environment:` - values
+    # there override backend/.env.
     env_file:
       - path: ./backend/.env
         required: false
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-crm}:${POSTGRES_PASSWORD:-crm_password}@db:5432/${POSTGRES_DB:-crm}
+      # Local PostgreSQL container. Used only when backend/.env does not set DATABASE_URL.
+      LOCAL_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-crm}:${POSTGRES_PASSWORD:-crm_password}@db:5432/${POSTGRES_DB:-crm}
       JWT_SECRET: ${JWT_SECRET:-change-this-to-a-long-random-secret-in-production}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
