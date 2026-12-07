@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import anthropic
 
 from app.core.config import Settings
+from app.services.pii import redact
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,20 @@ class LLMClient:
     @staticmethod
     def _map_error(exc: Exception) -> AIServiceError:
         # Order matters: most specific SDK exception classes first.
+        if isinstance(exc, anthropic.APIStatusError):
+            err_type, err_msg = _provider_error(exc)
+            # Safe diagnostics only: status, error type, sanitized message, request id.
+            # Never the API key, headers or request content.
+            logger.error(
+                "AI provider error: status=%s type=%s request_id=%s message=%s",
+                exc.status_code, err_type, exc.request_id, err_msg,
+            )
+            if err_type == "billing_error" or "credit balance" in err_msg.lower():
+                return AIServiceError(
+                    "The Anthropic account has insufficient credit. Add credits in the Anthropic Console "
+                    "(Plans & Billing), then retry.",
+                    503,
+                )
         if isinstance(exc, anthropic.APITimeoutError):
             logger.warning("AI provider request timed out")
             return AIServiceError("The AI provider timed out.", 504)
@@ -127,13 +142,30 @@ class LLMClient:
             logger.warning("AI provider rate limit reached")
             return AIServiceError("AI provider rate limit reached. Please retry shortly.", 503)
         if isinstance(exc, anthropic.BadRequestError):
-            logger.error("AI provider rejected the request (400)")
-            return AIServiceError("The AI provider rejected the request.", 502)
+            _, err_msg = _provider_error(exc)
+            detail = f": {err_msg}" if err_msg else "."
+            return AIServiceError(f"The AI provider rejected the request{detail}", 502)
         if isinstance(exc, anthropic.APIStatusError):
-            logger.error("AI provider returned status %s", exc.status_code)
             return AIServiceError("The AI provider is temporarily unavailable.", 503)
         if isinstance(exc, anthropic.APIConnectionError):
             logger.error("Could not reach AI provider")
             return AIServiceError("Could not reach the AI provider.", 503)
         logger.exception("Unexpected AI client error: %s", type(exc).__name__)
         return AIServiceError("Unexpected AI provider error.", 502)
+
+
+_MAX_PROVIDER_MESSAGE = 300
+
+
+def _provider_error(exc: "anthropic.APIStatusError") -> tuple[str | None, str]:
+    """Extract (error type, sanitized message) from an Anthropic error response body.
+
+    Body shape: {"type": "error", "error": {"type": "...", "message": "..."}}. The message is
+    redacted (keys, emails, phone numbers...) and truncated before it is logged or returned.
+    """
+    body = exc.body if isinstance(exc.body, dict) else {}
+    error = body.get("error") if isinstance(body.get("error"), dict) else {}
+    err_type = error.get("type") if isinstance(error.get("type"), str) else None
+    message = error.get("message") if isinstance(error.get("message"), str) else ""
+    message = " ".join(redact(message).split())[:_MAX_PROVIDER_MESSAGE]
+    return err_type, message

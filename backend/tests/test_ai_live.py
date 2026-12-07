@@ -333,3 +333,67 @@ def test_verify_endpoint_without_key(client, admin_headers):
     body = client.post("/api/ai/verify", headers=admin_headers).json()
     assert body["connected"] is False
     assert "not configured" in body["error"]
+
+
+# ---------------------------------------------------------------- regression: Anthropic 400 bodies
+
+
+def _bad_request(err_type: str, message: str) -> anthropic.BadRequestError:
+    body = {"type": "error", "error": {"type": err_type, "message": message}}
+    return anthropic.BadRequestError(message, response=_resp(400), body=body)
+
+
+_LOW_CREDIT = _bad_request(
+    "invalid_request_error",
+    "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+)
+
+
+def test_low_credit_400_is_reported_as_billing_problem(caplog):
+    """Regression: a billing 400 used to surface only as 'The AI provider rejected the request.'"""
+    llm = _live_client()
+    llm._client.beta.messages = StubMessages(error=_LOW_CREDIT)
+    with caplog.at_level("ERROR", logger="app.services.ai_client"), pytest.raises(AIServiceError) as info:
+        llm.complete("s", "p")
+    assert info.value.status_code == 503
+    assert "insufficient credit" in str(info.value)
+    assert "Plans & Billing" in str(info.value)
+    # Safe diagnostics are logged: status, error type and provider message, never the key.
+    assert "status=400" in caplog.text and "type=invalid_request_error" in caplog.text
+    assert "credit balance is too low" in caplog.text
+    assert "sk-ant-test-key" not in caplog.text
+
+
+def test_billing_error_type_is_reported_as_billing_problem():
+    llm = _live_client()
+    llm._client.beta.messages = StubMessages(error=_bad_request("billing_error", "Billing issue."))
+    with pytest.raises(AIServiceError, match="insufficient credit"):
+        llm.complete("s", "p")
+
+
+def test_other_400_includes_sanitized_provider_message(caplog):
+    llm = _live_client()
+    leaky = _bad_request(
+        "invalid_request_error",
+        "max_tokens: must be >= 1. Context: ada@example.com sk-ant-api03-LEAKEDKEY123456 " + "x" * 500,
+    )
+    llm._client.beta.messages = StubMessages(error=leaky)
+    with caplog.at_level("ERROR", logger="app.services.ai_client"), pytest.raises(AIServiceError) as info:
+        llm.complete("s", "p")
+    msg = str(info.value)
+    assert info.value.status_code == 502
+    assert msg.startswith("The AI provider rejected the request: max_tokens: must be >= 1.")
+    for text in (msg, caplog.text):
+        assert "ada@example.com" not in text and "LEAKEDKEY" not in text
+    assert len(msg) < 400  # truncated
+
+
+def test_verify_endpoint_surfaces_low_credit(client, admin_headers, monkeypatch):
+    llm = _live_client(ai_model="claude-opus-5-5")
+    llm._client.beta.messages = StubMessages(error=_LOW_CREDIT)
+    monkeypatch.setattr(llm._client.models, "retrieve", lambda model: SimpleNamespace(id=model, display_name="Claude Opus 5.5"))
+    monkeypatch.setattr(ai_service, "get_llm", lambda: llm)
+    body = client.post("/api/ai/verify", headers=admin_headers).json()
+    assert body["connected"] is False
+    assert body["model_available"] is True  # the model exists; the account cannot be billed
+    assert "insufficient credit" in body["error"]
